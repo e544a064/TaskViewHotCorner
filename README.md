@@ -25,8 +25,10 @@ not a project.
   under the cursor is queried every tick. Plugging/unplugging a monitor or
   changing resolution cannot leave a stale handle behind. `WM_DISPLAYCHANGE`
   also resets the dwell state.
-- **Tray icon** with a right-click menu: *Open Task View* and *Exit*. Double
-  left-clicking the icon also opens Task View.
+- **Tray icon** with a right-click menu: *Open Task View*, *Pause hot corner
+  detection*, and *Exit*. Double left-clicking the icon also opens Task View.
+  The pause item is checkable; its checkmark shows the current state. Pausing
+  does not disable Task View wheel switching, and the state resets on restart.
 - **Task View scroll switching.** While Task View is the foreground window, the
   mouse wheel switches virtual desktops with no animation, using the same
   internal Windows switch as VirtualDesktopAccessor. No extra DLL or dependency.
@@ -66,7 +68,8 @@ mouse wheel changes virtual desktops:
 - Task View stays open and the switch has no animation
 
 Wheel events are only intercepted while Task View is the foreground window.
-Normal scrolling everywhere else is untouched.
+Normal scrolling everywhere else is untouched. Pausing hot corner detection does
+not affect wheel switching.
 
 Task View is recognized by its window class plus its title. The default title is
 `Task View`; on a localized Windows installation, pass the localized title with
@@ -75,6 +78,13 @@ Task View is recognized by its window class plus its title. The default title is
 ```powershell
 TaskViewHotCorner.exe --taskview-title "Aufgabenansicht"
 ```
+
+### Pausing hot corner detection
+
+Right-click the tray icon and choose **Pause hot corner detection**. The item is
+checked while paused. Detection work is skipped, and resuming while the pointer
+is already in a corner requires leaving and re-entering it. The pause state is
+not persisted across restarts.
 
 ## Run
 

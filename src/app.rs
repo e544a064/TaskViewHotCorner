@@ -37,6 +37,7 @@ static HOOK_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 const MENU_OPEN_TASK_VIEW: usize = 1001;
 const MENU_EXIT: usize = 1002;
+const MENU_PAUSE_HOT_CORNER: usize = 1003;
 
 pub fn run(config: Config) -> Result<(), String> {
 	unsafe {
@@ -161,6 +162,7 @@ struct App {
 	startup_error: Option<String>,
 	mouse_hook: Option<HHOOK>,
 	desktop_controller: Option<VirtualDesktopController>,
+	hot_corner_paused: bool,
 	wheel_accumulator: i32,
 	last_wheel_at: Option<Instant>,
 }
@@ -187,6 +189,7 @@ impl App {
 			startup_error: None,
 			mouse_hook: None,
 			desktop_controller: None,
+			hot_corner_paused: false,
 			wheel_accumulator: 0,
 			last_wheel_at: None,
 		}
@@ -378,6 +381,10 @@ impl App {
 	}
 
 	fn on_tick(&mut self) {
+		if self.hot_corner_paused {
+			return;
+		}
+
 		let inside = cursor_in_hot_corner(self.corner_px) && !mouse_buttons_down();
 
 		if self.detector.tick(inside, Instant::now()) {
@@ -409,6 +416,17 @@ impl App {
 			};
 
 			let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_TASK_VIEW, w!("Open Task View"));
+			let pause_flags = if self.hot_corner_paused {
+				MF_STRING | MF_CHECKED
+			} else {
+				MF_STRING
+			};
+			let _ = AppendMenuW(
+				menu,
+				pause_flags,
+				MENU_PAUSE_HOT_CORNER,
+				w!("Pause hot corner detection"),
+			);
 			let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 			let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit"));
 			let _ = SetMenuDefaultItem(menu, MENU_OPEN_TASK_VIEW as u32, 0);
@@ -438,11 +456,34 @@ impl App {
 			MENU_OPEN_TASK_VIEW => unsafe {
 				send_win_tab();
 			},
+			MENU_PAUSE_HOT_CORNER => self.toggle_hot_corner_pause(),
 			MENU_EXIT => unsafe {
 				let _ = DestroyWindow(self.hwnd);
 			},
 			_ => {}
 		}
+	}
+
+	fn toggle_hot_corner_pause(&mut self) {
+		self.hot_corner_paused = !self.hot_corner_paused;
+
+		let now = Instant::now();
+		if self.hot_corner_paused {
+			self.detector.reprime(false, now);
+		} else {
+			self.detector
+				.reprime(cursor_in_hot_corner(self.corner_px), now);
+		}
+
+		#[cfg(debug_assertions)]
+		eprintln!(
+			"Hot corner detection {}.",
+			if self.hot_corner_paused {
+				"paused"
+			} else {
+				"resumed"
+			}
+		);
 	}
 }
 
