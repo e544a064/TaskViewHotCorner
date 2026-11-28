@@ -27,6 +27,9 @@ not a project.
   also resets the dwell state.
 - **Tray icon** with a right-click menu: *Open Task View* and *Exit*. Double
   left-clicking the icon also opens Task View.
+- **Task View scroll switching.** While Task View is the foreground window, the
+  mouse wheel switches virtual desktops with no animation, using the same
+  internal Windows switch as VirtualDesktopAccessor. No extra DLL or dependency.
 - **Explorer restart recovery.** The tray icon is re-added when Explorer
   broadcasts `TaskbarCreated`.
 - **Single instance.** Starting a second copy shows a short notice instead of
@@ -52,6 +55,27 @@ expire before another activation can happen. If the pointer is already in a
 corner when the program starts or when the display configuration changes, it
 must leave and re-enter first, so launching the program does not surprise you.
 
+### Task View wheel switching
+
+When Task View is open and in the foreground on Windows 11 24H2/25H2, the
+mouse wheel changes virtual desktops:
+
+- wheel up: previous desktop
+- wheel down: next desktop
+- switching wraps around at the first and last desktop
+- Task View stays open and the switch has no animation
+
+Wheel events are only intercepted while Task View is the foreground window.
+Normal scrolling everywhere else is untouched.
+
+Task View is recognized by its window class plus its title. The default title is
+`Task View`; on a localized Windows installation, pass the localized title with
+`--taskview-title`, for example:
+
+```powershell
+TaskViewHotCorner.exe --taskview-title "Aufgabenansicht"
+```
+
 ## Run
 
 Build it locally (see [Build](#build)), or download the latest Windows
@@ -71,6 +95,7 @@ TaskViewHotCorner.exe [options]
   --delay-ms N       Dwell time before Task View opens (default: 400)
   --cooldown-ms N    Minimum delay between two activations (default: 1200)
   --corner-px N      Corner size at 96 DPI, scaled per monitor (default: 4)
+  --taskview-title T Window title used to detect Task View (default: Task View)
   -h, --help         Show usage and exit
 ```
 
@@ -173,6 +198,11 @@ The release contains:
 - A small state machine implements dwell, exit grace for sub-pixel jitter at
   interior corners, cooldown, and re-arming.
 - Task View is opened by synthesizing `Win+Tab` with `SendInput`.
+- A low-level mouse hook (`WH_MOUSE_LL`) swallows wheel events only while the
+  Task View overlay is foreground, posts the delta to the hidden window, and
+  switches desktops through the undocumented `IVirtualDesktopManagerInternal`
+  COM interface. This is the same no-animation switch path used by
+  VirtualDesktopAccessor, implemented directly with the `windows` crate.
 - The tray icon is a runtime-rendered 32x32 icon registered with
   `Shell_NotifyIconW`.
 
@@ -182,6 +212,12 @@ The release contains:
   prevent synthetic input.
 - It does not try to detect whether Task View is already open. The
   leave-corner + cooldown rule normally prevents accidental toggling.
+- Wheel switching requires Windows 11 24H2 or 25H2 (builds 26100-262xx). On
+  other builds the hot corner still works, but wheel switching is disabled.
+- The wheel-switch feature uses an undocumented COM ABI that can change in
+  Windows updates. It is version-gated to avoid calling the wrong interface.
+- Task View recognition uses the window class and title. The default title is
+  English; use `--taskview-title` on localized Windows.
 - The tray icon requires the standard Windows Explorer shell.
 - The binary uses per-monitor DPI awareness (Windows 10 1703+).
 

@@ -5,6 +5,8 @@ mod config;
 mod detector;
 mod geometry;
 mod icon;
+mod task_view;
+mod virtual_desktop;
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;

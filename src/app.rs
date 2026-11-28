@@ -1,7 +1,8 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::Instant;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -23,11 +24,16 @@ use crate::config::Config;
 use crate::detector::Detector;
 use crate::geometry::{MonitorRect, in_top_left_corner};
 use crate::icon;
+use crate::task_view;
+use crate::virtual_desktop::{self, VirtualDesktopController};
 
 const TRAY_UID: u32 = 1;
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_DESKTOP_SCROLL: u32 = WM_APP + 2;
 const TIMER_ID: usize = 1;
 const TICK_MS: u32 = 16;
+
+static HOOK_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 const MENU_OPEN_TASK_VIEW: usize = 1001;
 const MENU_EXIT: usize = 1002;
@@ -70,7 +76,7 @@ pub fn run(config: Config) -> Result<(), String> {
 			));
 		}
 
-		let app = Box::new(App::new(config, app_icon, owns_icon));
+		let app = Box::new(App::new(config.clone(), app_icon, owns_icon, instance));
 		let app_pointer = Box::into_raw(app);
 
 		let window = CreateWindowExW(
@@ -144,6 +150,7 @@ pub fn run(config: Config) -> Result<(), String> {
 
 struct App {
 	hwnd: HWND,
+	hinstance: HINSTANCE,
 	icon: HICON,
 	owns_icon: bool,
 	tray_added: bool,
@@ -152,10 +159,16 @@ struct App {
 	detector: Detector,
 	tooltip: String,
 	startup_error: Option<String>,
+	mouse_hook: Option<HHOOK>,
+	desktop_controller: Option<VirtualDesktopController>,
+	wheel_accumulator: i32,
+	last_wheel_at: Option<Instant>,
 }
 
 impl App {
-	fn new(config: Config, icon: HICON, owns_icon: bool) -> Self {
+	fn new(config: Config, icon: HICON, owns_icon: bool, hinstance: HINSTANCE) -> Self {
+		task_view::set_title(&config.task_view_title);
+
 		let tooltip = format!(
 			"Task View Hot Corner - {} ms dwell - right-click for menu",
 			config.delay.as_millis()
@@ -163,6 +176,7 @@ impl App {
 
 		Self {
 			hwnd: HWND::default(),
+			hinstance,
 			icon,
 			owns_icon,
 			tray_added: false,
@@ -171,6 +185,10 @@ impl App {
 			detector: Detector::new(config.delay, config.cooldown),
 			tooltip,
 			startup_error: None,
+			mouse_hook: None,
+			desktop_controller: None,
+			wheel_accumulator: 0,
+			last_wheel_at: None,
 		}
 	}
 
@@ -186,6 +204,23 @@ impl App {
 				"Could not start the hover timer (Win32 error {}).",
 				unsafe { GetLastError().0 }
 			));
+		}
+
+		// Task View scroll-to-switch-desktop support. The COM interface layout
+		// used here is for Windows 11 24H2+; do not install the hook on other
+		// builds.
+		if virtual_desktop::is_supported() {
+			HOOK_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+			match unsafe {
+				SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), Some(self.hinstance), 0)
+			} {
+				Ok(hook) => self.mouse_hook = Some(hook),
+				Err(_error) => {
+					HOOK_WINDOW.store(0, Ordering::Relaxed);
+					#[cfg(debug_assertions)]
+					eprintln!("Could not install the Task View mouse hook: {_error}");
+				}
+			}
 		}
 
 		// If the pointer already happens to be in a corner, do not surprise the
@@ -244,6 +279,17 @@ impl App {
 
 	/// Explorer restarted and recreated the notification area. Our icon is
 	/// gone, so put it back.
+	fn remove_hook(&mut self) {
+		if let Some(hook) = self.mouse_hook.take() {
+			unsafe {
+				let _ = UnhookWindowsHookEx(hook);
+			}
+		}
+		HOOK_WINDOW.store(0, Ordering::Relaxed);
+	}
+
+	/// Explorer restarted and recreated the notification area. Our icon is
+	/// gone, so put it back.
 	fn on_taskbar_created(&mut self) {
 		let data = self.base_tray_data();
 		unsafe {
@@ -265,6 +311,70 @@ impl App {
 
 		#[cfg(debug_assertions)]
 		eprintln!("Display configuration changed.");
+	}
+
+	fn on_desktop_scroll(&mut self, delta: i32) {
+		if delta == 0 || !task_view::is_task_view_foreground() {
+			return;
+		}
+
+		let now = Instant::now();
+		if self.last_wheel_at.is_none_or(|last| {
+			now.saturating_duration_since(last) > Duration::from_millis(250)
+		}) {
+			self.wheel_accumulator = 0;
+		}
+		self.last_wheel_at = Some(now);
+		self.wheel_accumulator = self.wheel_accumulator.saturating_add(delta);
+
+		// Wheel up goes to the previous desktop, wheel down to the next.
+		while self.wheel_accumulator >= WHEEL_DELTA as i32 {
+			self.wheel_accumulator -= WHEEL_DELTA as i32;
+			if !self.switch_desktop(-1) {
+				self.wheel_accumulator = 0;
+				break;
+			}
+		}
+		while self.wheel_accumulator <= -(WHEEL_DELTA as i32) {
+			self.wheel_accumulator += WHEEL_DELTA as i32;
+			if !self.switch_desktop(1) {
+				self.wheel_accumulator = 0;
+				break;
+			}
+		}
+	}
+
+	fn switch_desktop(&mut self, offset: i32) -> bool {
+		if self.desktop_controller.is_none() {
+			match VirtualDesktopController::new() {
+				Ok(controller) => self.desktop_controller = Some(controller),
+				Err(_error) => {
+					#[cfg(debug_assertions)]
+					eprintln!("Could not initialize virtual desktop access: {_error}");
+					return false;
+				}
+			}
+		}
+
+		match (
+			self
+			. desktop_controller
+			. as_mut()
+			. expect("controller was just created")
+			. switch_by_offset(offset)
+		) {
+			Ok(()) => {
+				#[cfg(debug_assertions)]
+				eprintln!("Switched virtual desktop by {offset}.");
+				true
+			}
+			Err(_error) => {
+				#[cfg(debug_assertions)]
+				eprintln!("Could not switch virtual desktop: {_error}");
+				self.desktop_controller = None;
+				false
+			}
+		}
 	}
 
 	fn on_tick(&mut self) {
@@ -338,6 +448,7 @@ impl App {
 
 impl Drop for App {
 	fn drop(&mut self) {
+		self.remove_hook();
 		self.remove_tray();
 		if self.owns_icon && !self.icon.is_invalid() {
 			unsafe {
@@ -399,6 +510,10 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
 				}
 				LRESULT(0)
 			}
+			WM_DESKTOP_SCROLL => {
+				app.on_desktop_scroll(wparam.0 as i32);
+				LRESULT(0)
+			}
 			WM_DISPLAYCHANGE => {
 				app.on_display_change();
 				LRESULT(0)
@@ -416,6 +531,7 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
 				LRESULT(0)
 			}
 			WM_DESTROY => {
+				app.remove_hook();
 				app.remove_tray();
 				PostQuitMessage(0);
 				LRESULT(0)
@@ -427,6 +543,32 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
 			_ => DefWindowProcW(hwnd, message, wparam, lparam),
 		}
 	}
+}
+
+unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+	if code == HC_ACTION as i32 && wparam.0 as u32 == WM_MOUSEWHEEL {
+		let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+		let delta = ((info.mouseData >> 16) & 0xFFFF) as u16 as i16 as i32;
+
+		if delta != 0 && task_view::is_task_view_foreground() {
+			let target = HOOK_WINDOW.load(Ordering::Relaxed);
+			if target != 0 {
+				let posted = unsafe {
+					PostMessageW(
+						Some(HWND(target as *mut c_void)),
+						WM_DESKTOP_SCROLL,
+						WPARAM(delta as usize),
+						LPARAM(0),
+					)
+				};
+				if posted.is_ok() {
+					return LRESULT(1);
+				}
+			}
+		}
+	}
+
+	unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 /// Checks the monitor under the cursor right now. This is what makes monitor
