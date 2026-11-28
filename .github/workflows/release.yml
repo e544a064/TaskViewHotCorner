@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (for example v0.1.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -26,7 +32,27 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
+
+      - name: Resolve release tag
+        id: release_tag
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $env:INPUT_TAG
+          } else {
+            $env:GITHUB_REF_NAME
+          }
+
+          if (-not $tag) { throw "No release tag was provided." }
+          if (-not $tag.StartsWith("v")) { throw "Release tags must start with 'v'." }
+
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing $tag"
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -54,8 +80,10 @@ jobs:
 
       - name: Package release files
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release_tag.outputs.tag }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $exe = "target/x86_64-pc-windows-msvc/release/TaskViewHotCorner.exe"
           $assetExe = "TaskViewHotCorner-$tag-windows-x64.exe"
           $zip = "TaskViewHotCorner-$tag-windows-x64.zip"
@@ -79,8 +107,8 @@ jobs:
         with:
           name: TaskViewHotCorner-windows-x64
           path: |
-            TaskViewHotCorner-${{ github.ref_name }}-windows-x64.exe
-            TaskViewHotCorner-${{ github.ref_name }}-windows-x64.zip
+            TaskViewHotCorner-${{ steps.release_tag.outputs.tag }}-windows-x64.exe
+            TaskViewHotCorner-${{ steps.release_tag.outputs.tag }}-windows-x64.zip
             SHA256SUMS.txt
           if-no-files-found: error
 
@@ -88,11 +116,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          name: ${{ steps.release_tag.outputs.tag }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            TaskViewHotCorner-${{ github.ref_name }}-windows-x64.exe
-            TaskViewHotCorner-${{ github.ref_name }}-windows-x64.zip
+            TaskViewHotCorner-${{ steps.release_tag.outputs.tag }}-windows-x64.exe
+            TaskViewHotCorner-${{ steps.release_tag.outputs.tag }}-windows-x64.zip
             SHA256SUMS.txt
