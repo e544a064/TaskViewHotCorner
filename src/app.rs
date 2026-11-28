@@ -612,9 +612,29 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
 	unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+fn cursor_is_visible() -> bool {
+	let mut info = CURSORINFO {
+		cbSize: size_of::<CURSORINFO>() as u32,
+		..Default::default()
+	};
+
+	unsafe {
+		if GetCursorInfo(&mut info).is_err() {
+			return false;
+		}
+	}
+
+	let flags = info.flags.0;
+	(flags & CURSOR_SHOWING.0) != 0 && (flags & CURSOR_SUPPRESSED.0) == 0
+}
+
 /// Checks the monitor under the cursor right now. This is what makes monitor
 /// hot-plugging safe: no monitor handle or monitor list is cached.
 fn cursor_in_hot_corner(base_pixels: u32) -> bool {
+	if !cursor_is_visible() {
+		return false;
+	}
+
 	unsafe {
 		let mut point = POINT::default();
 		if GetCursorPos(&mut point).is_err() {

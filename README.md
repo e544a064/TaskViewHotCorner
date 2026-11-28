@@ -25,13 +25,16 @@ not a project.
   under the cursor is queried every tick. Plugging/unplugging a monitor or
   changing resolution cannot leave a stale handle behind. `WM_DISPLAYCHANGE`
   also resets the dwell state.
+- **Task View scroll switching.** While Task View is the foreground window, the
+  mouse wheel switches virtual desktops with no animation, using the same
+  internal Windows switch as VirtualDesktopAccessor. No extra DLL or dependency.
+- **Hidden-cursor guard.** If Windows reports the pointer as hidden or
+  suppressed, the hot corner does not open Task View. This avoids accidental
+  activation in __fullscreen 3D games__ and other apps that hide the pointer.
 - **Tray icon** with a right-click menu: *Open Task View*, *Pause hot corner
   detection*, and *Exit*. Double left-clicking the icon also opens Task View.
   The pause item is checkable; its checkmark shows the current state. Pausing
   does not disable Task View wheel switching, and the state resets on restart.
-- **Task View scroll switching.** While Task View is the foreground window, the
-  mouse wheel switches virtual desktops with no animation, using the same
-  internal Windows switch as VirtualDesktopAccessor. No extra DLL or dependency.
 - **Explorer restart recovery.** The tray icon is re-added when Explorer
   broadcasts `TaskbarCreated`.
 - **Single instance.** Starting a second copy shows a short notice instead of
@@ -205,6 +208,8 @@ The release contains:
   and `TaskbarCreated`.
 - On each tick, `GetCursorPos`, `MonitorFromPoint`, and `GetMonitorInfoW` find
   the monitor under the pointer. `GetDpiForMonitor` scales the corner size.
+  `GetCursorInfo` also verifies that the pointer is visible and not suppressed;
+  otherwise the tick is treated as outside the corner.
 - A small state machine implements dwell, exit grace for sub-pixel jitter at
   interior corners, cooldown, and re-arming.
 - Task View is opened by synthesizing `Win+Tab` with `SendInput`.
