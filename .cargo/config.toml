@@ -1,0 +1,7 @@
+[build]
+target = "x86_64-pc-windows-gnu"
+
+# Keep the produced executable self-contained. All Win32 dependencies are OS
+# DLLs; MSVC builds link the C runtime statically.
+[target.'cfg(windows)']
+rustflags = ["-C", "target-feature=+crt-static"]

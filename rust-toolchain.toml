@@ -1,0 +1,6 @@
+[toolchain]
+# This machine has no MSVC linker, so use the GNU-hosted Rust toolchain with
+# MinGW-w64. It builds all artifacts (including proc macros and build scripts)
+# with the same toolchain, avoiding any dependency on link.exe.
+channel = "stable-x86_64-pc-windows-gnu"
+components = ["rustfmt", "clippy"]
